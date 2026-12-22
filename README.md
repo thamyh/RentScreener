@@ -66,7 +66,7 @@ flowchart LR
 | 3 | [docs/02-api-design.md](docs/02-api-design.md) | Resources、Paths、Methods、Status Codes、FR–API 對應 | 初稿 |
 | 4 | [docs/03-openapi.yaml](docs/03-openapi.yaml) | OpenAPI 3.1.0 契約 | 初稿 |
 | 5 | [docs/04-architecture-data-model.md](docs/04-architecture-data-model.md) | Router／Service／Repository、Request Flow、Entity、Traceability | 初稿 |
-| 6 | [docs/05-ai-collaboration.md](docs/05-ai-collaboration.md) | 與 AI 協作的過程與修正紀錄 | 進行中 |
+| 6 | [docs/05-ai-collaboration.md](docs/05-ai-collaboration.md) | 與 AI 協作的過程與修正紀錄 | 初稿 |
 
 ## Repository 結構
 
