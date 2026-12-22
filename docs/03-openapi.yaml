@@ -1,0 +1,1019 @@
+openapi: 3.1.0
+
+info:
+  title: 看房快篩 Rent Screener API
+  version: 0.1.0
+  summary: 租屋看房比較：必要條件淘汰、只差一項提示、加權排名
+  description: |
+    在校外租屋的大學生用來比較看過的房屋。
+
+    使用者建立比較清單（必要條件與加分權重），輸入看過的房屋，再取得比較結果：
+    被淘汰的房屋會逐項列出原因，只違反一項必要條件的會標示「只差一項」，
+    可考慮的房屋依加權分數排名。
+
+    - 狀態：Design Only（尚未實作）
+    - 需求：docs/01-requirements.md
+    - API 設計說明：docs/02-api-design.md
+    - 不需登入（帳號與權限為 Out of Scope）
+
+servers:
+  - url: /api/v1
+    description: 相對路徑；實作時由部署環境決定主機
+
+tags:
+  - name: SearchProfiles
+    description: 比較清單（FR-01、FR-02）
+  - name: Listings
+    description: 房屋（FR-03、FR-04）
+  - name: Comparison
+    description: 比較結果（FR-05、FR-06）★ 系統亮點
+
+paths:
+  /search-profiles:
+    post:
+      tags: [SearchProfiles]
+      operationId: createSearchProfile
+      summary: 建立比較清單
+      description: |
+        對應 FR-01；AC-01-1 ～ AC-01-5。
+
+        必要條件與加分權重都可省略：數值上限和權重省略或填 null 代表「不限」或「不計分」；
+        mustAllowCooking 省略代表 false（不限），不可為 null；mustHave、bonusWeights 本身不可為 null。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SearchProfileCreate'
+            examples:
+              scenario:
+                $ref: '#/components/examples/SearchProfileCreateScenario'
+              nameOnly:
+                summary: 只填名稱，其他條件都不限（AC-01-2）
+                value:
+                  name: 大三下找房
+      responses:
+        '201':
+          description: 建立成功，回傳完整的比較清單
+          headers:
+            Location:
+              $ref: '#/components/headers/ProfileLocation'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SearchProfile'
+              examples:
+                scenario:
+                  $ref: '#/components/examples/SearchProfileScenario'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /search-profiles/{profileId}:
+    parameters:
+      - $ref: '#/components/parameters/ProfileId'
+    patch:
+      tags: [SearchProfiles]
+      operationId: updateSearchProfile
+      summary: 調整比較條件
+      description: |
+        對應 FR-02；AC-02-1 ～ AC-02-4。
+
+        採 JSON Merge Patch 語意（RFC 7396）：沒有出現的欄位不變；
+        數值上限或權重填 null 代表清除為「不限」或「不計分」；「必須可開伙」用 false 改回不限；
+        name、mustAllowCooking、mustHave、bonusWeights 不可為 null。
+        body 至少要有一個欄位。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SearchProfilePatch'
+            examples:
+              relaxCooking:
+                summary: 把「必須可開伙」改為不限（AC-02-1）
+                value:
+                  mustHave:
+                    mustAllowCooking: false
+              clearRentLimit:
+                summary: 清除月租金上限（AC-02-2）
+                value:
+                  mustHave:
+                    maxMonthlyRent: null
+      responses:
+        '200':
+          description: 修改成功，回傳修改後的完整比較清單
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SearchProfile'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          $ref: '#/components/responses/ProfileNotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /search-profiles/{profileId}/listings:
+    parameters:
+      - $ref: '#/components/parameters/ProfileId'
+    post:
+      tags: [Listings]
+      operationId: createListing
+      summary: 新增房屋
+      description: 對應 FR-03；AC-03-1 ～ AC-03-4。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ListingCreate'
+            examples:
+              listingA:
+                summary: 新增 A 套房（AC-03-1）
+                value:
+                  name: A 套房
+                  monthlyRent: 6500
+                  commuteMinutes: 15
+                  allowsCooking: true
+                  features:
+                    exteriorWindow: true
+                    balcony: false
+                    washingMachine: true
+                  location: 學校後門附近
+                  viewedOn: '2026-12-16'
+                  note: 採光好
+      responses:
+        '201':
+          description: 新增成功，回傳完整的房屋資料
+          headers:
+            Location:
+              $ref: '#/components/headers/ListingLocation'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Listing'
+              examples:
+                listingA:
+                  $ref: '#/components/examples/ListingA'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          $ref: '#/components/responses/ProfileNotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /search-profiles/{profileId}/listings/{listingId}:
+    parameters:
+      - $ref: '#/components/parameters/ProfileId'
+      - $ref: '#/components/parameters/ListingId'
+    get:
+      tags: [Listings]
+      operationId: getListing
+      summary: 查詢單一房屋
+      description: |
+        對應 FR-04；AC-04-3 ～ AC-04-5。
+        修改房屋前，前端先讀取這間房屋目前的完整資料（02 D-7）。
+      responses:
+        '200':
+          description: 回傳完整的房屋資料
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Listing'
+              examples:
+                listingA:
+                  $ref: '#/components/examples/ListingA'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+    patch:
+      tags: [Listings]
+      operationId: updateListing
+      summary: 修改房屋
+      description: |
+        對應 FR-04；AC-04-1、AC-04-3、AC-04-4。
+
+        採 JSON Merge Patch 語意：沒有出現的欄位不變；必填欄位不可為 null；
+        location、viewedOn、note 可設為 null 清除。body 至少要有一個欄位。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ListingPatch'
+            examples:
+              lowerRent:
+                summary: 把 C 套房月租金改為 6,900（AC-04-1）
+                value:
+                  monthlyRent: 6900
+      responses:
+        '200':
+          description: 修改成功，回傳修改後的完整房屋資料
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Listing'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+    delete:
+      tags: [Listings]
+      operationId: deleteListing
+      summary: 刪除房屋
+      description: |
+        對應 FR-04；AC-04-2、AC-04-3、AC-04-4。
+        永久刪除（BR-15）；重複刪除同一間房屋回 404。
+      responses:
+        '204':
+          description: 刪除成功，沒有回應內容
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /search-profiles/{profileId}/comparison:
+    parameters:
+      - $ref: '#/components/parameters/ProfileId'
+    get:
+      tags: [Comparison]
+      operationId: getComparison
+      summary: 取得比較結果 ★
+      description: |
+        對應 FR-05、FR-06；AC-05-1 ～ AC-05-7、AC-06-1 ～ AC-06-3。
+
+        每次查詢都依當下的條件與房屋資料重新計算，不儲存（BR-10）：
+        1. 逐項檢查已設定的必要條件，數值小於或等於上限算通過（BR-03）。
+        2. 沒有未通過條件的放入 eligible；其餘放入 eliminated，
+           只有 1 項未通過的 nearMiss 為 true（BR-04、BR-05）。
+        3. 計算每間房屋的 score 與 matchedBonuses（BR-06、BR-07）。
+        4. eligible 依加分高到低、月租金低到高、通勤短到長、新增時間早到晚排序（BR-08）；
+           eliminated 依未通過條件數少到多排序，相同時同 BR-08（BR-09）。
+      responses:
+        '200':
+          description: 比較結果；清單沒有房屋時兩個陣列皆為空
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Comparison'
+              examples:
+                scenario:
+                  $ref: '#/components/examples/ComparisonScenario'
+                empty:
+                  $ref: '#/components/examples/ComparisonEmpty'
+        '404':
+          $ref: '#/components/responses/ProfileNotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+components:
+  parameters:
+    ProfileId:
+      name: profileId
+      in: path
+      required: true
+      description: 比較清單編號（UUID）。格式不符時視同找不到，回 404。
+      schema:
+        type: string
+        format: uuid
+      example: 7c9e6679-7425-40de-944b-e07fc1f90ae7
+    ListingId:
+      name: listingId
+      in: path
+      required: true
+      description: 房屋編號（UUID）。格式不符時視同找不到，回 404。
+      schema:
+        type: string
+        format: uuid
+      example: 1f6c3a0e-2b4d-4e8f-9a1c-5d7e9b3f000a
+
+  headers:
+    ProfileLocation:
+      description: 新建立的比較清單路徑
+      schema:
+        type: string
+        format: uri-reference
+      example: /api/v1/search-profiles/7c9e6679-7425-40de-944b-e07fc1f90ae7
+    ListingLocation:
+      description: 新建立的房屋路徑
+      schema:
+        type: string
+        format: uri-reference
+      example: /api/v1/search-profiles/7c9e6679-7425-40de-944b-e07fc1f90ae7/listings/1f6c3a0e-2b4d-4e8f-9a1c-5d7e9b3f000a
+
+  schemas:
+    # ---------- 共用的欄位型別 ----------
+    Id:
+      type: string
+      format: uuid
+      readOnly: true
+    Timestamp:
+      type: string
+      format: date-time
+      readOnly: true
+    ProfileName:
+      type: string
+      minLength: 1
+      maxLength: 30
+      pattern: '\S'
+      description: 比較清單名稱，不可只有空白字元（BR-11）
+    ListingName:
+      type: string
+      minLength: 1
+      maxLength: 30
+      pattern: '\S'
+      description: 房屋名稱，不可只有空白字元（BR-12）
+    MonthlyRent:
+      type: integer
+      minimum: 1
+      maximum: 100000
+      description: 月租金（新台幣），含管理費，不含水電和押金（BR-13）
+    CommuteMinutes:
+      type: integer
+      minimum: 1
+      maximum: 180
+      description: 從住處到學校的單程通勤分鐘數，由使用者自行估計（BR-13）
+    Weight:
+      type: integer
+      minimum: 1
+      maximum: 3
+      description: 加分權重（BR-06）
+    NullableMonthlyRent:
+      description: 月租金上限；null 代表不限（BR-02、BR-11）
+      oneOf:
+        - $ref: '#/components/schemas/MonthlyRent'
+        - type: 'null'
+    NullableCommuteMinutes:
+      description: 通勤時間上限（分鐘）；null 代表不限（BR-02、BR-11）
+      oneOf:
+        - $ref: '#/components/schemas/CommuteMinutes'
+        - type: 'null'
+    NullableWeight:
+      description: 加分權重 1–3；null 代表不計分（BR-06）
+      oneOf:
+        - $ref: '#/components/schemas/Weight'
+        - type: 'null'
+    Location:
+      type: [string, 'null']
+      maxLength: 50
+      description: 地點描述，請只寫到路段或區域，不要輸入門牌和房東資料（BR-14，系統不檢查內容）
+    ViewedOn:
+      type: [string, 'null']
+      format: date
+      description: 看房日期
+    Note:
+      type: [string, 'null']
+      maxLength: 200
+      description: 備註；不要輸入房東姓名或電話（BR-14，系統不檢查內容）
+
+    # ---------- 比較清單 SearchProfile ----------
+    MustHave:
+      type: object
+      description: 必要條件（BR-01、BR-02）。回應中三個欄位一律出現。
+      required: [maxMonthlyRent, maxCommuteMinutes, mustAllowCooking]
+      additionalProperties: false
+      properties:
+        maxMonthlyRent:
+          $ref: '#/components/schemas/NullableMonthlyRent'
+        maxCommuteMinutes:
+          $ref: '#/components/schemas/NullableCommuteMinutes'
+        mustAllowCooking:
+          type: boolean
+          description: true 代表必須可開伙；false 代表不限
+    MustHaveInput:
+      type: object
+      description: 建立或修改時使用的必要條件；每個欄位都可省略（PATCH 時省略代表不變），空物件 {} 代表這一組不修改
+      additionalProperties: false
+      properties:
+        maxMonthlyRent:
+          $ref: '#/components/schemas/NullableMonthlyRent'
+        maxCommuteMinutes:
+          $ref: '#/components/schemas/NullableCommuteMinutes'
+        mustAllowCooking:
+          type: boolean
+          description: true 代表必須可開伙；false 代表不限
+    BonusWeights:
+      type: object
+      description: 加分項目權重（BR-06）。key 與 Features 相同。回應中三個欄位一律出現。
+      required: [exteriorWindow, balcony, washingMachine]
+      additionalProperties: false
+      properties:
+        exteriorWindow:
+          $ref: '#/components/schemas/NullableWeight'
+        balcony:
+          $ref: '#/components/schemas/NullableWeight'
+        washingMachine:
+          $ref: '#/components/schemas/NullableWeight'
+    BonusWeightsInput:
+      type: object
+      description: 建立或修改時使用的加分權重；每個欄位都可省略（PATCH 時省略代表不變），空物件 {} 代表這一組不修改
+      additionalProperties: false
+      properties:
+        exteriorWindow:
+          $ref: '#/components/schemas/NullableWeight'
+        balcony:
+          $ref: '#/components/schemas/NullableWeight'
+        washingMachine:
+          $ref: '#/components/schemas/NullableWeight'
+    SearchProfile:
+      type: object
+      description: 比較清單
+      required: [id, name, mustHave, bonusWeights, createdAt, updatedAt]
+      properties:
+        id:
+          $ref: '#/components/schemas/Id'
+        name:
+          $ref: '#/components/schemas/ProfileName'
+        mustHave:
+          $ref: '#/components/schemas/MustHave'
+        bonusWeights:
+          $ref: '#/components/schemas/BonusWeights'
+        createdAt:
+          $ref: '#/components/schemas/Timestamp'
+        updatedAt:
+          $ref: '#/components/schemas/Timestamp'
+    SearchProfileCreate:
+      type: object
+      description: 建立比較清單的 Request Body
+      required: [name]
+      additionalProperties: false
+      properties:
+        name:
+          $ref: '#/components/schemas/ProfileName'
+        mustHave:
+          $ref: '#/components/schemas/MustHaveInput'
+        bonusWeights:
+          $ref: '#/components/schemas/BonusWeightsInput'
+    SearchProfilePatch:
+      type: object
+      description: 修改比較清單的 Request Body（JSON Merge Patch 語意）
+      minProperties: 1
+      additionalProperties: false
+      properties:
+        name:
+          $ref: '#/components/schemas/ProfileName'
+        mustHave:
+          $ref: '#/components/schemas/MustHaveInput'
+        bonusWeights:
+          $ref: '#/components/schemas/BonusWeightsInput'
+
+    # ---------- 房屋 Listing ----------
+    Features:
+      type: object
+      description: 房屋設施（BR-12）。key 與 BonusWeights 相同。
+      required: [exteriorWindow, balcony, washingMachine]
+      additionalProperties: false
+      properties:
+        exteriorWindow:
+          type: boolean
+          description: 有對外窗
+        balcony:
+          type: boolean
+          description: 有陽台
+        washingMachine:
+          type: boolean
+          description: 有洗衣機
+    FeaturesPatch:
+      type: object
+      description: 修改房屋設施時使用；只放要改的項目，空物件 {} 代表這一組不修改
+      additionalProperties: false
+      properties:
+        exteriorWindow:
+          type: boolean
+        balcony:
+          type: boolean
+        washingMachine:
+          type: boolean
+    Listing:
+      type: object
+      description: 房屋
+      required:
+        - id
+        - profileId
+        - name
+        - monthlyRent
+        - commuteMinutes
+        - allowsCooking
+        - features
+        - location
+        - viewedOn
+        - note
+        - createdAt
+        - updatedAt
+      properties:
+        id:
+          $ref: '#/components/schemas/Id'
+        profileId:
+          $ref: '#/components/schemas/Id'
+        name:
+          $ref: '#/components/schemas/ListingName'
+        monthlyRent:
+          $ref: '#/components/schemas/MonthlyRent'
+        commuteMinutes:
+          $ref: '#/components/schemas/CommuteMinutes'
+        allowsCooking:
+          type: boolean
+          description: 可否開伙
+        features:
+          $ref: '#/components/schemas/Features'
+        location:
+          $ref: '#/components/schemas/Location'
+        viewedOn:
+          $ref: '#/components/schemas/ViewedOn'
+        note:
+          $ref: '#/components/schemas/Note'
+        createdAt:
+          $ref: '#/components/schemas/Timestamp'
+        updatedAt:
+          $ref: '#/components/schemas/Timestamp'
+    ListingCreate:
+      type: object
+      description: 新增房屋的 Request Body
+      required: [name, monthlyRent, commuteMinutes, allowsCooking, features]
+      additionalProperties: false
+      properties:
+        name:
+          $ref: '#/components/schemas/ListingName'
+        monthlyRent:
+          $ref: '#/components/schemas/MonthlyRent'
+        commuteMinutes:
+          $ref: '#/components/schemas/CommuteMinutes'
+        allowsCooking:
+          type: boolean
+          description: 可否開伙
+        features:
+          $ref: '#/components/schemas/Features'
+        location:
+          $ref: '#/components/schemas/Location'
+        viewedOn:
+          $ref: '#/components/schemas/ViewedOn'
+        note:
+          $ref: '#/components/schemas/Note'
+    ListingPatch:
+      type: object
+      description: 修改房屋的 Request Body（JSON Merge Patch 語意）；必填欄位不可為 null
+      minProperties: 1
+      additionalProperties: false
+      properties:
+        name:
+          $ref: '#/components/schemas/ListingName'
+        monthlyRent:
+          $ref: '#/components/schemas/MonthlyRent'
+        commuteMinutes:
+          $ref: '#/components/schemas/CommuteMinutes'
+        allowsCooking:
+          type: boolean
+          description: 可否開伙
+        features:
+          $ref: '#/components/schemas/FeaturesPatch'
+        location:
+          $ref: '#/components/schemas/Location'
+        viewedOn:
+          $ref: '#/components/schemas/ViewedOn'
+        note:
+          $ref: '#/components/schemas/Note'
+
+    # ---------- 比較結果 Comparison ★ ----------
+    BonusFeature:
+      type: string
+      description: 加分項目
+      enum: [exteriorWindow, balcony, washingMachine]
+    MustHaveCondition:
+      type: string
+      description: 必要條件
+      enum: [maxMonthlyRent, maxCommuteMinutes, mustAllowCooking]
+    Score:
+      type: integer
+      minimum: 0
+      maximum: 9
+      description: 加分，等於符合且有設定權重的加分項目權重總和（BR-07）；最高 3 項 × 3 分
+    MatchedBonus:
+      type: object
+      required: [feature, weight]
+      additionalProperties: false
+      properties:
+        feature:
+          $ref: '#/components/schemas/BonusFeature'
+        weight:
+          $ref: '#/components/schemas/Weight'
+    FailedCondition:
+      type: object
+      description: 一項未通過的必要條件（BR-04）
+      required: [condition, expected, actual, message]
+      additionalProperties: false
+      properties:
+        condition:
+          $ref: '#/components/schemas/MustHaveCondition'
+        expected:
+          type: [integer, boolean]
+          description: 清單設定的值
+        actual:
+          type: [integer, boolean]
+          description: 房屋的實際值
+        message:
+          type: string
+          description: 給使用者看的原因，例如「月租金 8,500 超過上限 7,000」
+    EligibleItem:
+      type: object
+      description: 可考慮的房屋
+      required: [rank, score, matchedBonuses, listing]
+      additionalProperties: false
+      properties:
+        rank:
+          type: integer
+          minimum: 1
+          description: 名次，依 BR-08 排序
+        score:
+          $ref: '#/components/schemas/Score'
+        matchedBonuses:
+          type: array
+          items:
+            $ref: '#/components/schemas/MatchedBonus'
+        listing:
+          $ref: '#/components/schemas/Listing'
+    EliminatedItem:
+      type: object
+      description: 淘汰的房屋
+      required: [nearMiss, failedConditions, score, matchedBonuses, listing]
+      additionalProperties: false
+      properties:
+        nearMiss:
+          type: boolean
+          description: failedConditions 恰好 1 項時為 true，代表「只差一項」（BR-05）
+        failedConditions:
+          type: array
+          minItems: 1
+          maxItems: 3
+          items:
+            $ref: '#/components/schemas/FailedCondition'
+        score:
+          $ref: '#/components/schemas/Score'
+        matchedBonuses:
+          type: array
+          items:
+            $ref: '#/components/schemas/MatchedBonus'
+        listing:
+          $ref: '#/components/schemas/Listing'
+    Comparison:
+      type: object
+      description: 比較結果；每次查詢即時計算，不儲存（BR-10）
+      required: [profileId, profileName, generatedAt, mustHave, bonusWeights, eligible, eliminated]
+      additionalProperties: false
+      properties:
+        profileId:
+          type: string
+          format: uuid
+        profileName:
+          $ref: '#/components/schemas/ProfileName'
+        generatedAt:
+          type: string
+          format: date-time
+        mustHave:
+          $ref: '#/components/schemas/MustHave'
+        bonusWeights:
+          $ref: '#/components/schemas/BonusWeights'
+        eligible:
+          type: array
+          description: 可考慮的房屋，依 BR-08 排序
+          items:
+            $ref: '#/components/schemas/EligibleItem'
+        eliminated:
+          type: array
+          description: 淘汰的房屋，依 BR-09 排序
+          items:
+            $ref: '#/components/schemas/EliminatedItem'
+
+    # ---------- 錯誤 Error ----------
+    ErrorCode:
+      type: string
+      enum: [VALIDATION_ERROR, PROFILE_NOT_FOUND, LISTING_NOT_FOUND, INTERNAL_ERROR]
+    ValidationIssue:
+      type: object
+      required: [field, issue]
+      additionalProperties: false
+      properties:
+        field:
+          type: string
+          description: 出錯的欄位路徑，例如 bonusWeights.exteriorWindow
+        issue:
+          type: string
+          description: 問題說明
+    Error:
+      type: object
+      required: [code, message]
+      additionalProperties: false
+      properties:
+        code:
+          $ref: '#/components/schemas/ErrorCode'
+        message:
+          type: string
+          description: 給人看的錯誤說明
+        details:
+          type: array
+          description: 只有 VALIDATION_ERROR 會有
+          items:
+            $ref: '#/components/schemas/ValidationIssue'
+
+  responses:
+    BadRequest:
+      description: 輸入資料有誤（缺少必填欄位、超出範圍、型別錯誤、不可為 null 的欄位填了 null、未知或唯讀欄位、PATCH 空物件）
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          examples:
+            invalidWeight:
+              summary: 權重不在 1–3（AC-01-3）
+              value:
+                code: VALIDATION_ERROR
+                message: 輸入資料有誤
+                details:
+                  - field: bonusWeights.exteriorWindow
+                    issue: 權重必須是 1–3 的整數
+            rentCapOutOfRange:
+              summary: 月租金上限超出範圍（AC-01-5）
+              value:
+                code: VALIDATION_ERROR
+                message: 輸入資料有誤
+                details:
+                  - field: mustHave.maxMonthlyRent
+                    issue: 必須是 1–100,000 的整數，或填 null 代表不限
+            cookingNull:
+              summary: 「必須可開伙」填了 null（AC-02-4）
+              value:
+                code: VALIDATION_ERROR
+                message: 輸入資料有誤
+                details:
+                  - field: mustHave.mustAllowCooking
+                    issue: 必須是 true 或 false；要改回不限請填 false
+            missingRent:
+              summary: 缺少月租金（AC-03-2）
+              value:
+                code: VALIDATION_ERROR
+                message: 輸入資料有誤
+                details:
+                  - field: monthlyRent
+                    issue: 必填欄位
+            commuteOutOfRange:
+              summary: 通勤時間超出範圍（AC-03-3）
+              value:
+                code: VALIDATION_ERROR
+                message: 輸入資料有誤
+                details:
+                  - field: commuteMinutes
+                    issue: 必須是 1–180 的整數
+    ProfileNotFound:
+      description: 比較清單不存在
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          examples:
+            profileNotFound:
+              $ref: '#/components/examples/ProfileNotFoundError'
+    NotFound:
+      description: 比較清單不存在，或房屋不存在／不屬於這份清單
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          examples:
+            profileNotFound:
+              $ref: '#/components/examples/ProfileNotFoundError'
+            listingNotFound:
+              summary: 房屋不存在或不屬於這份清單（AC-04-3）
+              value:
+                code: LISTING_NOT_FOUND
+                message: 找不到這間房屋，或它不屬於這份比較清單
+    InternalError:
+      description: 伺服器發生未預期的錯誤
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          examples:
+            internalError:
+              value:
+                code: INTERNAL_ERROR
+                message: 系統發生錯誤，請稍後再試
+
+  examples:
+    ProfileNotFoundError:
+      summary: 比較清單不存在（AC-02-3、AC-03-4、AC-04-4、AC-05-7）
+      value:
+        code: PROFILE_NOT_FOUND
+        message: 找不到這份比較清單
+
+    SearchProfileCreateScenario:
+      summary: 小安的比較清單（AC-01-1）
+      value:
+        name: 大三下找房
+        mustHave:
+          maxMonthlyRent: 7000
+          maxCommuteMinutes: 20
+          mustAllowCooking: true
+        bonusWeights:
+          exteriorWindow: 3
+          balcony: 1
+          washingMachine: 2
+
+    SearchProfileScenario:
+      summary: 建立後的比較清單
+      value:
+        id: 7c9e6679-7425-40de-944b-e07fc1f90ae7
+        name: 大三下找房
+        mustHave:
+          maxMonthlyRent: 7000
+          maxCommuteMinutes: 20
+          mustAllowCooking: true
+        bonusWeights:
+          exteriorWindow: 3
+          balcony: 1
+          washingMachine: 2
+        createdAt: '2026-12-15T20:30:00+08:00'
+        updatedAt: '2026-12-15T20:30:00+08:00'
+
+    ListingA:
+      summary: 新增後的 A 套房
+      value:
+        id: 1f6c3a0e-2b4d-4e8f-9a1c-5d7e9b3f000a
+        profileId: 7c9e6679-7425-40de-944b-e07fc1f90ae7
+        name: A 套房
+        monthlyRent: 6500
+        commuteMinutes: 15
+        allowsCooking: true
+        features:
+          exteriorWindow: true
+          balcony: false
+          washingMachine: true
+        location: 學校後門附近
+        viewedOn: '2026-12-16'
+        note: 採光好
+        createdAt: '2026-12-16T19:05:00+08:00'
+        updatedAt: '2026-12-16T19:05:00+08:00'
+
+    ComparisonEmpty:
+      summary: 清單裡還沒有房屋（AC-05-6）
+      value:
+        profileId: 7c9e6679-7425-40de-944b-e07fc1f90ae7
+        profileName: 大三下找房
+        generatedAt: '2026-12-15T20:31:00+08:00'
+        mustHave:
+          maxMonthlyRent: 7000
+          maxCommuteMinutes: 20
+          mustAllowCooking: true
+        bonusWeights:
+          exteriorWindow: 3
+          balcony: 1
+          washingMachine: 2
+        eligible: []
+        eliminated: []
+
+    ComparisonScenario:
+      summary: 小安看完 5 間房後的比較結果（AC-05-1 ～ AC-05-3、AC-06-1）
+      value:
+        profileId: 7c9e6679-7425-40de-944b-e07fc1f90ae7
+        profileName: 大三下找房
+        generatedAt: '2026-12-20T21:00:00+08:00'
+        mustHave:
+          maxMonthlyRent: 7000
+          maxCommuteMinutes: 20
+          mustAllowCooking: true
+        bonusWeights:
+          exteriorWindow: 3
+          balcony: 1
+          washingMachine: 2
+        eligible:
+          - rank: 1
+            score: 5
+            matchedBonuses:
+              - feature: exteriorWindow
+                weight: 3
+              - feature: washingMachine
+                weight: 2
+            listing:
+              id: 1f6c3a0e-2b4d-4e8f-9a1c-5d7e9b3f000a
+              profileId: 7c9e6679-7425-40de-944b-e07fc1f90ae7
+              name: A 套房
+              monthlyRent: 6500
+              commuteMinutes: 15
+              allowsCooking: true
+              features:
+                exteriorWindow: true
+                balcony: false
+                washingMachine: true
+              location: 學校後門附近
+              viewedOn: '2026-12-16'
+              note: 採光好
+              createdAt: '2026-12-16T19:05:00+08:00'
+              updatedAt: '2026-12-16T19:05:00+08:00'
+          - rank: 2
+            score: 4
+            matchedBonuses:
+              - feature: exteriorWindow
+                weight: 3
+              - feature: balcony
+                weight: 1
+            listing:
+              id: 1f6c3a0e-2b4d-4e8f-9a1c-5d7e9b3f000d
+              profileId: 7c9e6679-7425-40de-944b-e07fc1f90ae7
+              name: D 套房
+              monthlyRent: 6800
+              commuteMinutes: 18
+              allowsCooking: true
+              features:
+                exteriorWindow: true
+                balcony: true
+                washingMachine: false
+              location: null
+              viewedOn: '2026-12-18'
+              note: null
+              createdAt: '2026-12-18T18:40:00+08:00'
+              updatedAt: '2026-12-18T18:40:00+08:00'
+          - rank: 3
+            score: 2
+            matchedBonuses:
+              - feature: washingMachine
+                weight: 2
+            listing:
+              id: 1f6c3a0e-2b4d-4e8f-9a1c-5d7e9b3f000e
+              profileId: 7c9e6679-7425-40de-944b-e07fc1f90ae7
+              name: E 分租套房
+              monthlyRent: 6000
+              commuteMinutes: 12
+              allowsCooking: true
+              features:
+                exteriorWindow: false
+                balcony: false
+                washingMachine: true
+              location: null
+              viewedOn: '2026-12-19'
+              note: null
+              createdAt: '2026-12-19T20:10:00+08:00'
+              updatedAt: '2026-12-19T20:10:00+08:00'
+        eliminated:
+          - nearMiss: true
+            failedConditions:
+              - condition: mustAllowCooking
+                expected: true
+                actual: false
+                message: 不可開伙
+            score: 6
+            matchedBonuses:
+              - feature: exteriorWindow
+                weight: 3
+              - feature: balcony
+                weight: 1
+              - feature: washingMachine
+                weight: 2
+            listing:
+              id: 1f6c3a0e-2b4d-4e8f-9a1c-5d7e9b3f000b
+              profileId: 7c9e6679-7425-40de-944b-e07fc1f90ae7
+              name: B 雅房
+              monthlyRent: 5200
+              commuteMinutes: 10
+              allowsCooking: false
+              features:
+                exteriorWindow: true
+                balcony: true
+                washingMachine: true
+              location: null
+              viewedOn: '2026-12-16'
+              note: null
+              createdAt: '2026-12-16T21:20:00+08:00'
+              updatedAt: '2026-12-16T21:20:00+08:00'
+          - nearMiss: false
+            failedConditions:
+              - condition: maxMonthlyRent
+                expected: 7000
+                actual: 8500
+                message: 月租金 8,500 超過上限 7,000
+              - condition: maxCommuteMinutes
+                expected: 20
+                actual: 25
+                message: 通勤 25 分鐘超過上限 20 分鐘
+            score: 3
+            matchedBonuses:
+              - feature: exteriorWindow
+                weight: 3
+            listing:
+              id: 1f6c3a0e-2b4d-4e8f-9a1c-5d7e9b3f000c
+              profileId: 7c9e6679-7425-40de-944b-e07fc1f90ae7
+              name: C 套房
+              monthlyRent: 8500
+              commuteMinutes: 25
+              allowsCooking: true
+              features:
+                exteriorWindow: true
+                balcony: false
+                washingMachine: false
+              location: null
+              viewedOn: '2026-12-17'
+              note: null
+              createdAt: '2026-12-17T19:30:00+08:00'
+              updatedAt: '2026-12-17T19:30:00+08:00'
